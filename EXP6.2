@@ -1,0 +1,232 @@
+# Banking API with JWT Authentication
+
+A teaching resource for building secure Express.js APIs using JSON Web Tokens (JWT). This repository demonstrates login, token issuance, and protection of banking endpoints (accounts, balances, transfers).
+
+## Purpose
+Provide a concise, real-world example of how to secure banking-style API routes with JWT authentication in Express.js.
+
+## Features
+- JWT-based authentication with signed access tokens
+- Login endpoint to authenticate users and issue tokens
+- Protected routes for:
+  - GET /api/accounts/:id
+  - GET /api/accounts/:id/balance
+  - POST /api/transfers
+- Authentication middleware to verify tokens from the Authorization header
+- Example in-memory users and accounts (for demo/testing)
+- Step-by-step setup and testing instructions with curl and Postman
+
+## Project Structure (suggested)
+
+.
+├─ src/
+│  ├─ server.js
+│  ├─ auth.js        # auth middleware and helpers
+│  ├─ users.js       # demo users
+│  └─ routes/
+│     ├─ auth.routes.js
+│     └─ banking.routes.js
+├─ .env              # JWT_SECRET, PORT
+├─ package.json
+└─ README.md
+
+
+## Quick Start
+1) Prerequisites
+- Node.js 18+ and npm
+
+2) Clone and install
+- git clone https://github.com/<your-username>/banking-api-jwt-auth
+- cd banking-api-jwt-auth
+- npm init -y
+- npm i express jsonwebtoken dotenv cors
+- npm i -D nodemon
+
+3) Environment
+Create a .env file:
+
+PORT=4000
+JWT_SECRET=super_long_random_secret_change_me
+JWT_EXPIRES_IN=15m
+
+
+4) Scripts (add to package.json)
+
+"type": "module",
+"scripts": {
+  "dev": "nodemon src/server.js",
+  "start": "node src/server.js"
+}
+
+
+## Sample Code
+
+Create src/auth.js:
+js
+import jwt from 'jsonwebtoken';
+import dotenv from 'dotenv';
+dotenv.config();
+
+const JWT_SECRET = process.env.JWT_SECRET;
+
+export function signToken(payload, options = {}) {
+  return jwt.sign(payload, JWT_SECRET, { expiresIn: process.env.JWT_EXPIRES_IN || '15m', ...options });
+}
+
+export function authMiddleware(req, res, next) {
+  const auth = req.headers.authorization || '';
+  const token = auth.startsWith('Bearer ') ? auth.slice(7) : null;
+  if (!token) return res.status(401).json({ error: 'Missing Bearer token' });
+  try {
+    const decoded = jwt.verify(token, JWT_SECRET);
+    req.user = decoded;
+    next();
+  } catch (err) {
+    return res.status(401).json({ error: 'Invalid or expired token' });
+  }
+}
+
+
+Create src/users.js (demo users – do NOT use in production):
+js
+export const users = [
+  { id: 'u1', username: 'alice', password: 'password123', accounts: ['A1001'] },
+  { id: 'u2', username: 'bob',   password: 'password123', accounts: ['B2001'] }
+];
+
+export function findUser(username) {
+  return users.find(u => u.username === username);
+}
+
+
+Create src/routes/auth.routes.js:
+js
+import { Router } from 'express';
+import { findUser } from '../users.js';
+import { signToken } from '../auth.js';
+
+const router = Router();
+
+router.post('/login', (req, res) => {
+  const { username, password } = req.body || {};
+  const user = findUser(username);
+  if (!user || user.password !== password) {
+    return res.status(401).json({ error: 'Invalid credentials' });
+  }
+  const accessToken = signToken({ sub: user.id, username: user.username });
+  return res.json({ accessToken });
+});
+
+export default router;
+
+
+Create src/routes/banking.routes.js:
+js
+import { Router } from 'express';
+import { authMiddleware } from '../auth.js';
+
+// Demo in-memory data
+const accounts = {
+  A1001: { id: 'A1001', owner: 'u1', balance: 1500.25 },
+  B2001: { id: 'B2001', owner: 'u2', balance: 820.00 }
+};
+
+const router = Router();
+
+// All banking routes are protected
+router.use(authMiddleware);
+
+router.get('/accounts/:id', (req, res) => {
+  const acct = accounts[req.params.id];
+  if (!acct) return res.status(404).json({ error: 'Account not found' });
+  if (acct.owner !== req.user.sub) return res.status(403).json({ error: 'Forbidden' });
+  res.json(acct);
+});
+
+router.get('/accounts/:id/balance', (req, res) => {
+  const acct = accounts[req.params.id];
+  if (!acct) return res.status(404).json({ error: 'Account not found' });
+  if (acct.owner !== req.user.sub) return res.status(403).json({ error: 'Forbidden' });
+  res.json({ accountId: acct.id, balance: acct.balance });
+});
+
+router.post('/transfers', (req, res) => {
+  const { fromAccountId, toAccountId, amount } = req.body || {};
+  if (!fromAccountId || !toAccountId || !amount || amount <= 0) {
+    return res.status(400).json({ error: 'Invalid transfer payload' });
+  }
+  const from = accounts[fromAccountId];
+  const to = accounts[toAccountId];
+  if (!from || !to) return res.status(404).json({ error: 'Account not found' });
+  if (from.owner !== req.user.sub) return res.status(403).json({ error: 'Forbidden' });
+  if (from.balance < amount) return res.status(400).json({ error: 'Insufficient funds' });
+  from.balance -= amount;
+  to.balance += amount;
+  res.json({ status: 'ok', from: fromAccountId, to: toAccountId, amount });
+});
+
+export default router;
+
+
+Create src/server.js:
+js
+import express from 'express';
+import cors from 'cors';
+import dotenv from 'dotenv';
+import authRoutes from './routes/auth.routes.js';
+import bankingRoutes from './routes/banking.routes.js';
+
+dotenv.config();
+
+const app = express();
+app.use(cors());
+app.use(express.json());
+
+app.get('/health', (req, res) => res.json({ status: 'ok' }));
+app.use('/api', authRoutes);           // /api/login
+app.use('/api', bankingRoutes);        // protected routes
+
+const port = process.env.PORT || 4000;
+app.listen(port, () => console.log(`API listening on http://localhost:${port}`));
+
+
+## Testing
+1) Start server
+- npm run dev
+
+2) Login to get access token
+
+curl -s -X POST http://localhost:4000/api/login \
+  -H 'Content-Type: application/json' \
+  -d '{"username":"alice","password":"password123"}'
+
+Copy the accessToken value from the response.
+
+3) Access protected routes
+- Get account details
+
+curl -s http://localhost:4000/api/accounts/A1001 \
+  -H "Authorization: Bearer YOUR_TOKEN_HERE"
+
+- Get balance
+
+curl -s http://localhost:4000/api/accounts/A1001/balance \
+  -H "Authorization: Bearer YOUR_TOKEN_HERE"
+
+- Transfer funds
+
+curl -s -X POST http://localhost:4000/api/transfers \
+  -H 'Content-Type: application/json' \
+  -H "Authorization: Bearer YOUR_TOKEN_HERE" \
+  -d '{"fromAccountId":"A1001","toAccountId":"B2001","amount":100}'
+
+
+## Security Notes
+- Store JWT_SECRET securely (env/secret manager). Never commit it.
+- Use HTTPS in production; enable CORS restrictions.
+- Use a database and hashed passwords (e.g., bcrypt) for real apps.
+- Consider refresh tokens and rotation for long-lived sessions.
+- Implement rate limiting and request validation.
+
+## License
+MIT
